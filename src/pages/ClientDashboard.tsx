@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import DashboardBottomNav from "@/components/DashboardBottomNav";
+import { useWorkspaceTab, clientTabs } from "@/lib/workspaceNavigation";
 import { useNavigate } from "react-router-dom";
 import {
   Home,
@@ -113,7 +115,7 @@ const MessageTicks = ({ status }: { status: "sending" | "sent" | "delivered" | "
 };
 
 const ClientDashboard = () => {
-  const [activeTab, setActiveTab] = useState("overview");
+  const [activeTab, setActiveTab] = useWorkspaceTab(clientTabs);
   const [newMessage, setNewMessage] = useState("");
   const [sendingMessages, setSendingMessages] = useState<Set<string>>(new Set());
   const { toast } = useToast();
@@ -275,7 +277,7 @@ const ClientDashboard = () => {
     { id: "settings", label: "Settings", icon: Settings },
   ];
 
-  const selectedYearEntries = taxWorkspace.engagement ? incomeExpenses.filter(i => i.tax_year === taxWorkspace.engagement?.tax_year) : [];
+  const selectedYearEntries = taxWorkspace.engagement ? incomeExpenses.filter(i => i.engagement_id === taxWorkspace.engagement?.id && i.entity_id === taxWorkspace.engagement?.entity_id && i.tax_year === taxWorkspace.engagement?.tax_year) : [];
   const totalIncome = selectedYearEntries.filter(i => i.type === "income").reduce((s, i) => s + Number(i.amount), 0);
   const totalExpenses = selectedYearEntries.filter(i => i.type === "expense").reduce((s, i) => s + Number(i.amount), 0);
 
@@ -300,10 +302,11 @@ const ClientDashboard = () => {
       <div className="p-5 border-b border-white/10">
         <Logo size="md" />
       </div>
-      <nav className="flex-1 p-3 space-y-1">
+      <nav aria-label="Workspace sections" className="flex-1 p-3 space-y-1 overflow-y-auto">
         {navItems.map((item) => (
           <button
             key={item.id}
+            aria-current={activeTab === item.id ? "page" : undefined}
             onClick={() => { setActiveTab(item.id); setMobileSidebarOpen(false); }}
             className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${
               activeTab === item.id
@@ -352,6 +355,7 @@ const ClientDashboard = () => {
           <div className="absolute inset-0 bg-black/50" onClick={() => setMobileSidebarOpen(false)} />
           <aside className="relative w-64 h-full flex flex-col" style={{ background: "var(--gradient-hero)" }}>
             <button
+              aria-label="Close workspace menu"
               onClick={() => setMobileSidebarOpen(false)}
               className="absolute top-4 right-4 text-white/60 hover:text-white"
             >
@@ -369,10 +373,10 @@ const ClientDashboard = () => {
       </aside>
 
       {/* Main */}
-      <main className="flex-1 flex flex-col min-w-0">
+      <main className="flex-1 flex flex-col min-w-0 pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-0">
         <header className="h-14 border-b border-border bg-card flex items-center justify-between px-4 sm:px-6 shrink-0">
           <div className="flex items-center gap-3">
-            <button onClick={() => setMobileSidebarOpen(true)} className="lg:hidden text-muted-foreground hover:text-foreground">
+            <button type="button" aria-label="Open workspace menu" aria-expanded={mobileSidebarOpen} onClick={() => setMobileSidebarOpen(true)} className="lg:hidden text-muted-foreground hover:text-foreground">
               <Menu className="h-5 w-5" />
             </button>
             <button onClick={() => setSidebarOpen(!sidebarOpen)} className="hidden lg:block text-muted-foreground hover:text-foreground">
@@ -858,6 +862,7 @@ const ClientDashboard = () => {
           )}
         </div>
       </main>
+      <DashboardBottomNav items={navItems} primaryIds={["overview","workspace","documents","messages"]} activeTab={activeTab} moreOpen={mobileSidebarOpen} onSelect={setActiveTab} onMore={() => setMobileSidebarOpen(true)} />
     </div>
   );
 };
