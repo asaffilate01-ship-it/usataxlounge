@@ -37,7 +37,7 @@ const documentType = (file: File) => {
 };
 
 type DocumentScope = { userId: string; entityId: string; engagementId: string; taxYear: number; editable: boolean };
-const DocumentsSection = ({ isAdmin = false, clientScope, clientUserId }: { isAdmin?: boolean; clientScope?: DocumentScope; clientUserId?: string }) => {
+const DocumentsSection = ({ isAdmin = false, clientScope, clientUserId, onDocumentChange }: { isAdmin?: boolean; clientScope?: DocumentScope; clientUserId?: string; onDocumentChange?: () => Promise<boolean> }) => {
   const [archive, setArchive] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -134,6 +134,7 @@ const DocumentsSection = ({ isAdmin = false, clientScope, clientUserId }: { isAd
       toast({ title: "Document uploaded", description: "The original file and provenance are preserved for review." });
       storagePath = null;
       await fetchDocuments();
+      if (onDocumentChange) await onDocumentChange();
     } catch (error) {
       if (storagePath) await supabase.storage.from("documents").remove([storagePath]);
       toast({ title: "Upload failed", description: getErrorMessage(error), variant: "destructive" });
