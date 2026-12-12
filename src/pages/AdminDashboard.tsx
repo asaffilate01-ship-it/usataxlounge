@@ -1,5 +1,7 @@
 import { PortfolioServices } from "@/components/PortfolioServices";
 import { useState, useEffect, useRef, useCallback } from "react";
+import DashboardBottomNav from "@/components/DashboardBottomNav";
+import { useWorkspaceTab, staffTabs } from "@/lib/workspaceNavigation";
 import { useNavigate } from "react-router-dom";
 import {
   Home,
@@ -85,13 +87,13 @@ const statusColor = (status: string) => {
 };
 
 const AdminDashboard = () => {
-  const [activeTab, setActiveTab] = useState("overview");
+  const [activeTab, setActiveTab] = useWorkspaceTab(staffTabs);
   const [searchQuery, setSearchQuery] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [replyText, setReplyText] = useState("");
   const { toast } = useToast();
-  const { user, profile, signOut } = useAuth();
+  const { user, profile, userRole, signOut } = useAuth();
   const navigate = useNavigate();
 
   // Hooks
@@ -224,6 +226,7 @@ const AdminDashboard = () => {
         {navItems.map((item) => (
           <button
             key={item.id}
+            aria-current={activeTab === item.id ? "page" : undefined}
             onClick={() => { setActiveTab(item.id); setMobileSidebarOpen(false); }}
             className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${
               activeTab === item.id
@@ -250,7 +253,7 @@ const AdminDashboard = () => {
           </div>
           <div className="flex-1 min-w-0">
             <p className="text-sm font-medium text-white truncate">{profile?.full_name || "Admin"}</p>
-            <p className="text-xs text-white/50">Enrolled Agent</p>
+            <p className="text-xs text-white/50 capitalize">{userRole || "Staff"}</p>
           </div>
         </div>
         <button
@@ -272,6 +275,7 @@ const AdminDashboard = () => {
           <div className="absolute inset-0 bg-black/50" onClick={() => setMobileSidebarOpen(false)} />
           <aside className="relative w-64 h-full flex flex-col" style={{ background: "var(--gradient-hero)" }}>
             <button
+              aria-label="Close workspace menu"
               onClick={() => setMobileSidebarOpen(false)}
               className="absolute top-4 right-4 text-white/60 hover:text-white"
             >
@@ -289,10 +293,10 @@ const AdminDashboard = () => {
       </aside>
 
       {/* Main */}
-      <main className="flex-1 flex flex-col min-w-0">
+      <main className="flex-1 flex flex-col min-w-0 pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-0">
         <header className="h-14 border-b border-border bg-card flex items-center justify-between px-4 sm:px-6 shrink-0">
           <div className="flex items-center gap-3">
-            <button onClick={() => setMobileSidebarOpen(true)} className="lg:hidden text-muted-foreground hover:text-foreground">
+            <button type="button" aria-label="Open workspace menu" aria-expanded={mobileSidebarOpen} onClick={() => setMobileSidebarOpen(true)} className="lg:hidden text-muted-foreground hover:text-foreground">
               <Menu className="h-5 w-5" />
             </button>
             <button onClick={() => setSidebarOpen(!sidebarOpen)} className="hidden lg:block text-muted-foreground hover:text-foreground">
@@ -777,6 +781,7 @@ const AdminDashboard = () => {
           )}
         </div>
       </main>
+      <DashboardBottomNav items={navItems} primaryIds={["overview","clients","review","messages"]} activeTab={activeTab} moreOpen={mobileSidebarOpen} onSelect={setActiveTab} onMore={() => setMobileSidebarOpen(true)} />
     </div>
   );
 };
