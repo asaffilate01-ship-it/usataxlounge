@@ -147,10 +147,6 @@ const ClientDashboard = () => {
 
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [showFilingArchive, setShowFilingArchive] = useState(false);
-  useEffect(() => {
-    setAddDialogOpen(false);
-    setShowFilingArchive(false);
-  }, [taxWorkspace.engagement?.id]);
   const [newEntry, setNewEntry] = useState({
     type: "income" as "income" | "expense",
     entryKind: "gross_income",
@@ -159,8 +155,13 @@ const ClientDashboard = () => {
     description: "",
     amount: "",
     transactionDate: "",
-    businessUsePercentage: "100",
+    businessUsePercentage: "",
   });
+  useEffect(() => {
+    setAddDialogOpen(false);
+    setShowFilingArchive(false);
+    setNewEntry({ type: "income", entryKind: "gross_income", category: "", vendorName: "", description: "", amount: "", transactionDate: "", businessUsePercentage: "" });
+  }, [taxWorkspace.engagement?.id]);
 
   // Real-time messaging
   const [adminId, setAdminId] = useState<string | null>(null);
@@ -232,7 +233,7 @@ const ClientDashboard = () => {
       description: "",
       amount: "",
       transactionDate: "",
-      businessUsePercentage: "100",
+      businessUsePercentage: "",
     });
     setAddDialogOpen(false);
   };
