@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.57.2";
+import { verifiedAal2Claim } from "../_shared/receiptEvidence.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -32,6 +33,7 @@ serve(async (req) => {
     const { data: userData } = await service.auth.getUser(token);
     const user = userData.user;
     if (!user) return json({ error: "Unauthorized" }, 401);
+    if (!verifiedAal2Claim(token, user.id)) return json({ error: "Multi-factor authentication required" }, 403);
 
     const body = await req.json();
     const signatureId = typeof body?.signatureId === "string" ? body.signatureId : "";
@@ -61,9 +63,9 @@ serve(async (req) => {
     if (filing.status !== "pending_signature") return json({ error: "The filing is not awaiting signature" }, 409);
 
     const { data: engagement } = filing.engagement_id
-      ? await service.from("tax_engagements").select("final_package_hash").eq("id", filing.engagement_id).maybeSingle()
+      ? await service.from("tax_engagements").select("user_id,tax_year,final_package_hash,assigned_preparer,assigned_reviewer").eq("id", filing.engagement_id).maybeSingle()
       : { data: null };
-    if (!engagement?.final_package_hash) return json({ error: "The final package fingerprint is missing" }, 409);
+    if (!engagement?.final_package_hash || engagement.user_id !== user.id || engagement.tax_year !== filing.tax_year) return json({ error: "The filing package is not linked to this authorised engagement" }, 409);
 
     const signedAt = new Date().toISOString();
     const consentVersion = "taxcenda-efile-authorization-v1";
@@ -102,26 +104,32 @@ serve(async (req) => {
       .maybeSingle();
     if (updateError || !updated) return json({ error: "The authorization could not be recorded" }, 409);
 
-    await service.from("filings").update({ status: "signed", updated_at: signedAt }).eq("id", filing.id).eq("status", "pending_signature");
+    // Signature evidence has been recorded. Report any partial transition honestly;
+    // a future verified database transaction must make both writes atomic.
+    const { data: filingUpdated, error: filingUpdateError } = await service.from("filings")
+      .update({ status: "signed", updated_at: signedAt })
+      .eq("id", filing.id).eq("user_id", user.id).eq("status", "pending_signature")
+      .eq("updated_at", filing.updated_at).select("id").maybeSingle();
+    const filingStatusUpdated = !filingUpdateError && Boolean(filingUpdated);
 
-    const { data: staffRoles } = await service
-      .from("user_roles")
-      .select("user_id")
-      .in("role", ["admin", "preparer", "reviewer"])
-      .limit(20);
-    if (staffRoles?.length) {
-      await service.from("notifications").insert(staffRoles.map((role) => ({
-        user_id: role.user_id,
-        title: "Filing authorization signed",
-        message: `${typedName} signed ${filing.form_type} for tax year ${filing.tax_year}. Final accountant release is still required before transmission.`,
+    // Never broadcast taxpayer names, form types or tax years to all staff.
+    // Notify only current assigned preparer/reviewer accounts with an explicit staff role.
+    const assigned = [...new Set([engagement.assigned_preparer, engagement.assigned_reviewer].filter((id): id is string => typeof id === "string" && id !== user.id))];
+    if (assigned.length) {
+      const { data: staffRoles } = await service.from("user_roles").select("user_id")
+        .in("user_id", assigned).in("role", ["admin", "preparer", "reviewer"]);
+      const recipients = [...new Set((staffRoles ?? []).map(role => role.user_id))];
+      if (recipients.length) await service.from("notifications").insert(recipients.map(userId => ({
+        user_id: userId,
+        title: "Filing authorization requires review",
+        message: "An assigned engagement has new authorization evidence. Sign in to review it before professional release.",
         type: "action",
-        link: "/admin",
+        link: "/admin?tab=review",
       })));
     }
-
-    return json({ success: true, signedAt, snapshotHash });
+    return json({ success: true, signedAt, snapshotHash, filingStatusUpdated }, filingStatusUpdated ? 200 : 202);
   } catch (error) {
-    console.error("signing failed", error instanceof Error ? error.message : "unknown error");
+    console.error("signing failed", error instanceof Error ? error.name : "unknown error");
     return json({ error: "The filing authorization could not be completed" }, 500);
   }
 });
