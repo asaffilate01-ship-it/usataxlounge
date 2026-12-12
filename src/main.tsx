@@ -5,6 +5,9 @@ import { initCookieConsent } from "./lib/cookieConsent";
 
 initCookieConsent();
 
+// Retire the legacy navigation runtime cache; never cache authenticated pages.
+if ("caches" in window) void window.caches.delete("pages").catch(() => { /* best effort during upgrade */ });
+
 
 // Check for saved theme preference or default to dark
 const savedTheme = localStorage.getItem("theme");

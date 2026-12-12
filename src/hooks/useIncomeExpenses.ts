@@ -11,6 +11,8 @@ export interface IncomeExpenseItem {
   description: string | null;
   amount: number;
   tax_year: number | null;
+  engagement_id: string | null;
+  entity_id: string | null;
   document_url: string | null;
   source_document_id: string | null;
   transaction_date: string | null;
