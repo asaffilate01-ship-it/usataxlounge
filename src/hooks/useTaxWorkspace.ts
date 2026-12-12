@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, createElement, useContext, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { chooseWorkspaceRecord } from "@/lib/workspaceScope";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
@@ -15,6 +16,8 @@ import {
 import { getErrorMessage } from "@/lib/errors";
 
 export type WorkspaceSnapshot = {
+  entities: TaxEntity[];
+  engagements: TaxEngagement[];
   entity: TaxEntity | null;
   engagement: TaxEngagement | null;
   questions: ClarificationQuestion[];
@@ -23,6 +26,8 @@ export type WorkspaceSnapshot = {
   documents: IntakeDocument[];
 };
 const EMPTY_WORKSPACE: WorkspaceSnapshot = {
+  entities: [],
+  engagements: [],
   entity: null,
   engagement: null,
   questions: [],
@@ -31,7 +36,7 @@ const EMPTY_WORKSPACE: WorkspaceSnapshot = {
   documents: [],
 };
 
-export const useTaxWorkspace = () => {
+const useWorkspaceState = () => {
   const { user, profile } = useAuth();
   const { toast } = useToast();
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot>(EMPTY_WORKSPACE);
@@ -39,6 +44,7 @@ export const useTaxWorkspace = () => {
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const requestSeq = useRef(0);
+  const selection = useRef<{ entityId: string | null; engagementId: string | null }>({ entityId: null, engagementId: null });
 
   const fetchWorkspace = useCallback(async (): Promise<boolean> => {
     const seq = ++requestSeq.current;
@@ -66,14 +72,14 @@ export const useTaxWorkspace = () => {
         .select("*")
         .eq("owner_user_id", user.id)
         .eq("status", "active")
-        .order("created_at", { ascending: true })
-        .limit(1);
+        .order("created_at", { ascending: true });
       if (!current()) return false;
       if (entityError) return fail("Unable to load tax workspace", entityError.message);
 
-      const entity = entities?.[0] ?? null;
+      const entity = chooseWorkspaceRecord(entities ?? [], selection.current.entityId);
       if (!entity) {
-        setWorkspace(EMPTY_WORKSPACE);
+        selection.current = { entityId: null, engagementId: null };
+        setWorkspace({ ...EMPTY_WORKSPACE, entities: entities ?? [] });
         setLoading(false);
         return true;
       }
@@ -82,14 +88,15 @@ export const useTaxWorkspace = () => {
         .from("tax_engagements")
         .select("*")
         .eq("entity_id", entity.id)
-        .order("tax_year", { ascending: false })
-        .limit(1);
+        .eq("user_id", user.id)
+        .order("tax_year", { ascending: false });
       if (!current()) return false;
       if (engagementError) return fail("Unable to load tax year", engagementError.message);
 
-      const engagement = engagements?.[0] ?? null;
+      const engagement = chooseWorkspaceRecord(engagements ?? [], selection.current.engagementId);
+      selection.current = { entityId: entity.id, engagementId: engagement?.id ?? null };
       if (!engagement) {
-        setWorkspace({ ...EMPTY_WORKSPACE, entity });
+        setWorkspace({ ...EMPTY_WORKSPACE, entities: entities ?? [], engagements: engagements ?? [], entity });
         setLoading(false);
         return true;
       }
@@ -107,6 +114,8 @@ export const useTaxWorkspace = () => {
       }
 
       setWorkspace({
+        entities: entities ?? [],
+        engagements: engagements ?? [],
         entity,
         engagement,
         questions: questionsResult.data ?? [],
@@ -128,24 +137,46 @@ export const useTaxWorkspace = () => {
     return () => { sequence.current++; };
   }, [fetchWorkspace]);
 
+  const selectEntity = async (id: string) => {
+    if (saving || !workspace.entities.some(e => e.id === id)) return false;
+    selection.current = { entityId: id, engagementId: null };
+    setWorkspace({ ...EMPTY_WORKSPACE, entities: workspace.entities });
+    return fetchWorkspace();
+  };
+  const selectEngagement = async (id: string) => {
+    if (saving || !workspace.entity || !workspace.engagements.some(e => e.id === id && e.entity_id === workspace.entity?.id)) return false;
+    selection.current = { entityId: workspace.entity.id, engagementId: id };
+    setWorkspace({ ...EMPTY_WORKSPACE, entities: workspace.entities, engagements: workspace.engagements, entity: workspace.entity });
+    return fetchWorkspace();
+  };
+
   const initializeWorkspace = async (input?: {
+    newEntity?: boolean;
     legalName?: string;
     entityType?: string;
     accountingMethod?: string;
     taxHomeState?: string;
     taxYear?: number;
   }) => {
-    if (!user) return false;
+    if (!user || loading || saving || loadError) return false;
+    if (!input?.newEntity && !workspace.entity && workspace.entities.length) return false;
+    const taxYear = input?.taxYear ?? filingTaxYear();
+    if (!Number.isInteger(taxYear) || taxYear < 2000 || taxYear > new Date().getFullYear()) {
+      toast({ title: "Choose a valid tax year", variant: "destructive" });
+      return false;
+    }
+    if (input?.newEntity && !input.legalName?.trim()) return false;
     setSaving(true);
 
     try {
-      const { data: client } = await supabase
+      const { data: client, error: clientError } = await supabase
         .from("clients")
         .select("id")
         .eq("user_id", user.id)
         .maybeSingle();
 
-      let entity = workspace.entity;
+      if (clientError) throw clientError;
+      let entity = input?.newEntity ? null : workspace.entity;
       if (!entity) {
         const { data, error } = await taxcenda
           .from("tax_entities")
@@ -163,16 +194,18 @@ export const useTaxWorkspace = () => {
         entity = data;
       }
 
-      const taxYear = input?.taxYear ?? filingTaxYear();
-      const { data: existing } = await taxcenda
+      const { data: existing, error: existingError } = await taxcenda
         .from("tax_engagements")
         .select("*")
         .eq("entity_id", entity.id)
+        .eq("user_id", user.id)
         .eq("tax_year", taxYear)
         .maybeSingle();
 
-      if (!existing) {
-        const { error } = await taxcenda.from("tax_engagements").insert({
+      if (existingError) throw existingError;
+      let chosenEngagement = existing;
+      if (!chosenEngagement) {
+        const { data, error } = await taxcenda.from("tax_engagements").insert({
           entity_id: entity.id,
           user_id: user.id,
           tax_year: taxYear,
@@ -180,9 +213,11 @@ export const useTaxWorkspace = () => {
           workflow_status: "collecting",
           progress: 10,
           current_step: "Upload and confirm source records",
-        });
+        }).select("*").single();
         if (error) throw error;
+        chosenEngagement = data;
       }
+      selection.current = { entityId: entity.id, engagementId: chosenEngagement.id };
 
       toast({ title: `Tax year ${taxYear} workspace is ready` });
       return await fetchWorkspace();
@@ -264,9 +299,19 @@ export const useTaxWorkspace = () => {
     saving,
     loadError,
     initializeWorkspace,
+    selectEntity,
+    selectEngagement,
     answerQuestion,
     resolveDuplicate,
     addAsset,
     refetch: fetchWorkspace,
   };
+};
+
+const WorkspaceContext = createContext<ReturnType<typeof useWorkspaceState> | null>(null);
+export const TaxWorkspaceProvider = ({ children }: { children: ReactNode }) => createElement(WorkspaceContext.Provider, { value: useWorkspaceState() }, children);
+export const useTaxWorkspace = () => {
+  const workspace = useContext(WorkspaceContext);
+  if (!workspace) throw new Error("TaxWorkspaceProvider is required");
+  return workspace;
 };
