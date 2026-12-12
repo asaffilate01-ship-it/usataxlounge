@@ -38,7 +38,9 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { useIncomeExpenses } from "@/hooks/useIncomeExpenses";
-import { useTaxWorkspace } from "@/hooks/useTaxWorkspace";
+import { TaxWorkspaceProvider, useTaxWorkspace } from "@/hooks/useTaxWorkspace";
+import WorkspaceSelector from "@/components/client/WorkspaceSelector";
+import { scopedFinancialRecords, scopedFilings, recordedCashFlow, formatUsdCents } from "@/lib/workspaceScope";
 import { canEditEngagementEntries, validateFinancialEntry } from "@/lib/financialEntry";
 import { useFilings } from "@/hooks/useFilings";
 import { usePresence } from "@/hooks/usePresence";
@@ -125,7 +127,7 @@ const ClientDashboard = () => {
   const navigate = useNavigate();
   const { items: incomeExpenses, loading: ieLoading, loadError: financialLoadError, addItem, deleteItem, refetch: refetchIncomeExpenses } = useIncomeExpenses();
   const taxWorkspace = useTaxWorkspace();
-  const { filings, loading: filingsLoading, loadError: filingsLoadError, refetch: refetchFilings } = useFilings();
+  const { filings, loading: filingsLoading, loadError: filingsLoadError, refetch: refetchFilings } = useFilings(user?.id);
   const { isOnline: checkOnline, fetchPresence } = usePresence();
 
   // Onboarding check
@@ -144,6 +146,7 @@ const ClientDashboard = () => {
   }, [user]);
 
   const [addDialogOpen, setAddDialogOpen] = useState(false);
+  const [showFilingArchive, setShowFilingArchive] = useState(false);
   const [newEntry, setNewEntry] = useState({
     type: "income" as "income" | "expense",
     entryKind: "gross_income",
@@ -152,8 +155,13 @@ const ClientDashboard = () => {
     description: "",
     amount: "",
     transactionDate: "",
-    businessUsePercentage: "100",
+    businessUsePercentage: "",
   });
+  useEffect(() => {
+    setAddDialogOpen(false);
+    setShowFilingArchive(false);
+    setNewEntry({ type: "income", entryKind: "gross_income", category: "", vendorName: "", description: "", amount: "", transactionDate: "", businessUsePercentage: "" });
+  }, [taxWorkspace.engagement?.id]);
 
   // Real-time messaging
   const [adminId, setAdminId] = useState<string | null>(null);
@@ -225,7 +233,7 @@ const ClientDashboard = () => {
       description: "",
       amount: "",
       transactionDate: "",
-      businessUsePercentage: "100",
+      businessUsePercentage: "",
     });
     setAddDialogOpen(false);
   };
@@ -277,21 +285,30 @@ const ClientDashboard = () => {
     { id: "settings", label: "Settings", icon: Settings },
   ];
 
-  const selectedYearEntries = taxWorkspace.engagement ? incomeExpenses.filter(i => i.engagement_id === taxWorkspace.engagement?.id && i.entity_id === taxWorkspace.engagement?.entity_id && i.tax_year === taxWorkspace.engagement?.tax_year) : [];
-  const totalIncome = selectedYearEntries.filter(i => i.type === "income").reduce((s, i) => s + Number(i.amount), 0);
-  const totalExpenses = selectedYearEntries.filter(i => i.type === "expense").reduce((s, i) => s + Number(i.amount), 0);
+  const scope = taxWorkspace.loading || taxWorkspace.loadError ? null : taxWorkspace.engagement;
+  const selectedYearEntries = scopedFinancialRecords(incomeExpenses, scope);
+  const selectedFilings = scopedFilings(filings, scope);
+  const visibleFilings = showFilingArchive ? filings : selectedFilings;
+  const totals = recordedCashFlow(selectedYearEntries);
+  const totalsUnavailable = financialLoadError || ieLoading || !scope || totals.excluded > 0;
+  const clientScope = user && scope ? { userId: user.id, entityId: scope.entity_id, engagementId: scope.id, taxYear: scope.tax_year, editable: canEditEngagementEntries(scope.workflow_status) } : undefined;
 
   const incomeExpenseColumns = [
     { key: "category", label: "Category" },
     { key: "type", label: "Type" },
     { key: "description", label: "Description" },
     { key: "amount", label: "Amount" },
+    { key: "currency", label: "Currency" },
+    { key: "tax_year", label: "Tax year" },
+    { key: "entity_id", label: "Entity ID" },
+    { key: "engagement_id", label: "Engagement ID" },
     { key: "transaction_date", label: "Transaction date" },
   ];
 
   const filingColumns = [
     { key: "form_type", label: "Form" },
     { key: "tax_year", label: "Year" },
+    { key: "engagement_id", label: "Engagement ID" },
     { key: "status", label: "Status" },
     { key: "submitted_at", label: "Recorded submission date" },
     { key: "irs_confirmation", label: "Recorded provider reference" },
@@ -393,6 +410,8 @@ const ClientDashboard = () => {
         </header>
 
         <div className="flex-1 p-4 sm:p-6 overflow-auto">
+          {["overview", "workspace", "income", "documents", "filings", "sign"].includes(activeTab) && <WorkspaceSelector disabled={addDialogOpen} />}
+          {["overview", "income"].includes(activeTab) && totals.excluded > 0 && <p role="alert" className="mb-4 rounded-lg border border-warning/30 p-3 text-sm">Some amounts or currencies require review. USD totals are withheld rather than mixing currencies or invalid records.</p>}
           {/* Overview */}
           {activeTab === "overview" && (
             <div className="space-y-6 animate-fade-in">
@@ -405,22 +424,22 @@ const ClientDashboard = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
                 <div className="p-5 rounded-2xl border border-border bg-card shadow-elegant">
                   <div className="flex items-center justify-between mb-3">
-                    <p className="text-sm font-medium text-muted-foreground">Total Income</p>
+                    <p className="text-sm font-medium text-muted-foreground">Recorded inflows</p>
                     <div className="w-10 h-10 rounded-xl bg-success/10 flex items-center justify-center">
                       <TrendingUp className="h-5 w-5 text-success" />
                     </div>
                   </div>
-                  <p className="text-2xl font-display font-bold text-foreground">{financialLoadError || ieLoading || taxWorkspace.loadError ? "—" : `$${totalIncome.toLocaleString()}`}</p>
+                  <p className="text-2xl font-display font-bold text-foreground">{totalsUnavailable ? "—" : formatUsdCents(totals.income)}</p>
                   <p className="text-xs text-muted-foreground mt-1">{selectedYearEntries.filter(i => i.type === "income").length} entries</p>
                 </div>
                 <div className="p-5 rounded-2xl border border-border bg-card shadow-elegant">
                   <div className="flex items-center justify-between mb-3">
-                    <p className="text-sm font-medium text-muted-foreground">Total Expenses</p>
+                    <p className="text-sm font-medium text-muted-foreground">Recorded outflows</p>
                     <div className="w-10 h-10 rounded-xl bg-destructive/10 flex items-center justify-center">
                       <TrendingDown className="h-5 w-5 text-destructive" />
                     </div>
                   </div>
-                  <p className="text-2xl font-display font-bold text-foreground">{financialLoadError || ieLoading || taxWorkspace.loadError ? "—" : `$${totalExpenses.toLocaleString()}`}</p>
+                  <p className="text-2xl font-display font-bold text-foreground">{totalsUnavailable ? "—" : formatUsdCents(totals.expenses)}</p>
                   <p className="text-xs text-muted-foreground mt-1">{selectedYearEntries.filter(i => i.type === "expense").length} entries</p>
                 </div>
                 <div className="p-5 rounded-2xl border border-border bg-card shadow-elegant">
@@ -430,8 +449,8 @@ const ClientDashboard = () => {
                       <BarChart3 className="h-5 w-5 text-accent" />
                     </div>
                   </div>
-                  <p className="text-2xl font-display font-bold text-gradient-accent">{financialLoadError || ieLoading || taxWorkspace.loadError ? "—" : `$${(totalIncome - totalExpenses).toLocaleString()}`}</p>
-                  <p className="text-xs text-muted-foreground mt-1">Before deductions and tax adjustments · {taxWorkspace.engagement ? `tax year ${taxWorkspace.engagement.tax_year}` : "start a tax workspace"}</p>
+                  <p className="text-2xl font-display font-bold text-gradient-accent">{totalsUnavailable ? "—" : formatUsdCents(totals.net)}</p>
+                  <p className="text-xs text-muted-foreground mt-1">Not taxable income or tax liability · {taxWorkspace.engagement ? `tax year ${taxWorkspace.engagement.tax_year}` : "start a tax workspace"}</p>
                 </div>
               </div>
 
@@ -443,11 +462,11 @@ const ClientDashboard = () => {
                   </div>
                 ) : filingsLoadError ? (
                   <p role="alert" className="text-sm text-destructive py-4">Filing records could not be loaded. Please retry from the dashboard.</p>
-                ) : filings.length === 0 ? (
-                  <p className="text-sm text-muted-foreground py-4">No filings yet. Your tax filings will appear here.</p>
+                ) : selectedFilings.length === 0 ? (
+                  <p className="text-sm text-muted-foreground py-4">No filings for the selected tax year. Select a workspace or open the account archive.</p>
                 ) : (
                   <div className="space-y-3">
-                    {filings.slice(0, 5).map((f) => (
+                    {selectedFilings.slice(0, 5).map((f) => (
                       <div key={f.id} className="flex items-center justify-between py-3 border-b border-border last:border-0">
                         <div className="flex items-center gap-3">
                           {statusIcon(f.status || "draft")}
@@ -469,12 +488,12 @@ const ClientDashboard = () => {
               </div>
 
               {/* Charts */}
-              {!financialLoadError && !filingsLoadError && !ieLoading && !taxWorkspace.loadError && <DashboardCharts incomeExpenses={selectedYearEntries} filings={filings} />}
+              {!totalsUnavailable && !filingsLoading && !filingsLoadError && <DashboardCharts incomeExpenses={selectedYearEntries} filings={selectedFilings} />}
             </div>
           )}
 
           {/* Tax workspace */}
-          {activeTab === "workspace" && <TaxWorkspace onNavigate={setActiveTab} />}
+          {activeTab === "workspace" && <TaxWorkspace key={scope?.id ?? "unselected"} onNavigate={setActiveTab} />}
 
           {/* Income & Expenses */}
           {activeTab === "income" && (
@@ -482,8 +501,8 @@ const ClientDashboard = () => {
               <div className="flex items-center justify-between flex-wrap gap-3">
                 <h2 className="font-display text-xl font-bold text-foreground">Income & Expenses</h2>
                 <div className="flex gap-2 flex-wrap">
-                  <ReceiptScanner onExtracted={(data) => addItem(data)} />
-                  <ExportButtons data={incomeExpenses} filename="income-expenses" columns={incomeExpenseColumns} />
+                  <ReceiptScanner key={scope?.id ?? "unselected"} onExtracted={(data) => addItem(data)} />
+                  <ExportButtons data={selectedYearEntries} filename={`income-expenses-${scope?.tax_year ?? "unselected"}`} columns={incomeExpenseColumns} />
                   <Dialog open={addDialogOpen} onOpenChange={setAddDialogOpen}>
                     <DialogTrigger asChild>
                       <Button disabled={taxWorkspace.loading || !!taxWorkspace.loadError || !!financialLoadError || !taxWorkspace.engagement || !canEditEngagementEntries(taxWorkspace.engagement.workflow_status)} className="bg-accent text-accent-foreground hover:bg-brand-green-dark">
@@ -604,7 +623,7 @@ const ClientDashboard = () => {
                   <p className="mt-2 text-muted-foreground">{financialLoadError}</p>
                   <Button variant="outline" className="mt-3" onClick={() => refetchIncomeExpenses()}>Retry</Button>
                 </div>
-              ) : incomeExpenses.length === 0 ? (
+              ) : selectedYearEntries.length === 0 ? (
                 <div className="text-center py-20 text-muted-foreground">
                   <DollarSign className="h-12 w-12 mx-auto mb-4 opacity-30" />
                   <p className="font-display text-lg">No entries yet</p>
@@ -625,7 +644,7 @@ const ClientDashboard = () => {
                       </tr>
                     </thead>
                     <tbody>
-                      {incomeExpenses.map((item) => (
+                      {selectedYearEntries.map((item) => (
                         <tr key={item.id} className="border-b border-border last:border-0 hover:bg-muted/30 transition-colors">
                           <td className="px-5 py-3 text-sm font-medium text-foreground">{item.category}</td>
                           <td className="px-5 py-3">
@@ -637,10 +656,10 @@ const ClientDashboard = () => {
                           <td className="px-5 py-3 text-sm text-muted-foreground"><span className="block text-foreground">{item.vendor_name || "—"}</span>{item.description || ""}</td>
                           <td className="px-5 py-3 text-sm text-muted-foreground">{item.transaction_date ? new Date(`${item.transaction_date}T00:00:00`).toLocaleDateString() : "—"}</td>
                           <td className="px-5 py-3 text-sm font-semibold text-foreground text-right">
-                            ${Number(item.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            {item.currency} {Number(item.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </td>
                           <td className="px-5 py-3 text-right">
-                            <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive hover:text-destructive" onClick={() => deleteItem(item.id)}>
+                            <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive hover:text-destructive" disabled={!scope || !canEditEngagementEntries(scope.workflow_status)} onClick={() => deleteItem(item.id)}>
                               <Trash2 className="h-4 w-4" />
                             </Button>
                           </td>
@@ -651,19 +670,20 @@ const ClientDashboard = () => {
                 </div>
               )}
 
-              {incomeExpenses.length > 0 && (
+              {!ieLoading && !financialLoadError && incomeExpenses.length > 0 && <div className="rounded-xl border border-border p-4"><p className="text-sm font-medium">Account-wide record archive</p><p className="mb-3 text-xs text-muted-foreground">Includes other years and unassigned historical records. Export for professional reconciliation; never automatically included in this year’s totals.</p><ExportButtons data={incomeExpenses} filename="all-financial-records-archive" columns={incomeExpenseColumns} /></div>}
+              {selectedYearEntries.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="p-4 rounded-xl border border-success/20 bg-success/5">
-                    <p className="text-xs text-muted-foreground">Total Income</p>
-                    <p className="text-lg font-semibold text-success">${totalIncome.toLocaleString(undefined, { minimumFractionDigits: 2 })}</p>
+                    <p className="text-xs text-muted-foreground">Recorded inflows</p>
+                    <p className="text-lg font-semibold text-success">{totalsUnavailable ? "—" : formatUsdCents(totals.income)}</p>
                   </div>
                   <div className="p-4 rounded-xl border border-destructive/20 bg-destructive/5">
-                    <p className="text-xs text-muted-foreground">Total Expenses</p>
-                    <p className="text-lg font-semibold text-destructive">${totalExpenses.toLocaleString(undefined, { minimumFractionDigits: 2 })}</p>
+                    <p className="text-xs text-muted-foreground">Recorded outflows</p>
+                    <p className="text-lg font-semibold text-destructive">{totalsUnavailable ? "—" : formatUsdCents(totals.expenses)}</p>
                   </div>
                   <div className="p-4 rounded-xl border border-accent/20 bg-accent/5">
                     <p className="text-xs text-muted-foreground">Net</p>
-                    <p className="text-lg font-semibold text-foreground">${(totalIncome - totalExpenses).toLocaleString(undefined, { minimumFractionDigits: 2 })}</p>
+                    <p className="text-lg font-semibold text-foreground">{totalsUnavailable ? "—" : formatUsdCents(totals.net)}</p>
                   </div>
                 </div>
               )}
@@ -671,17 +691,16 @@ const ClientDashboard = () => {
           )}
 
           {/* Documents */}
-          {activeTab === "documents" && <DocumentsSection />}
+          {activeTab === "documents" && <DocumentsSection key={scope?.id ?? "unselected"} clientScope={clientScope} clientUserId={user?.id} onDocumentChange={taxWorkspace.refetch} />}
 
           {/* Filings */}
           {activeTab === "filings" && (
             <div className="space-y-6 animate-fade-in">
               <div className="flex items-center justify-between flex-wrap gap-3">
                 <h2 className="font-display text-xl font-bold text-foreground">My Filings</h2>
-                {filings.length > 0 && (
-                  <ExportButtons data={filings} filename="my-filings" columns={filingColumns} />
-                )}
+                <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setShowFilingArchive(v => !v)}>{showFilingArchive ? "Selected tax year" : "All my filings (archive)"}</Button>{visibleFilings.length > 0 && <ExportButtons data={visibleFilings} filename={showFilingArchive ? "filings-archive" : `filings-${scope?.tax_year ?? "unselected"}`} columns={filingColumns} />}</div>
               </div>
+              {showFilingArchive && <p className="text-sm text-muted-foreground">Read-only account archive, including records that have not been linked to a tax workspace.</p>}
               {filingsLoading ? (
                 <div className="flex items-center justify-center py-20">
                   <Loader2 className="h-8 w-8 animate-spin text-accent" />
@@ -692,15 +711,15 @@ const ClientDashboard = () => {
                   <p className="mt-2 text-muted-foreground">{filingsLoadError}</p>
                   <Button variant="outline" className="mt-3" onClick={() => refetchFilings()}>Retry</Button>
                 </div>
-              ) : filings.length === 0 ? (
+              ) : visibleFilings.length === 0 ? (
                 <div className="text-center py-20 text-muted-foreground">
                   <FileText className="h-12 w-12 mx-auto mb-4 opacity-30" />
                   <p className="font-display text-lg">No filings yet</p>
-                  <p className="text-sm mt-1">Your tax filings will appear here once submitted.</p>
+                  <p className="text-sm mt-1">Select a taxpayer and tax year, or use the account archive to view historical records.</p>
                 </div>
               ) : (
                 <div className="space-y-4">
-                  {filings.map((f) => (
+                  {visibleFilings.map((f) => (
                     <div key={f.id} className="p-5 rounded-2xl border border-border bg-card shadow-elegant flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                       <div className="flex items-center gap-4">
                         <div className="w-10 h-10 rounded-xl bg-accent/10 flex items-center justify-center">
@@ -744,7 +763,7 @@ const ClientDashboard = () => {
           )}
 
           {/* E-Sign */}
-          {activeTab === "sign" && <ClientESignSection userId={user?.id} />}
+          {activeTab === "sign" && (scope ? <ClientESignSection key={scope.id} userId={user?.id} engagementId={scope.id} taxYear={scope.tax_year} /> : <p className="rounded-xl border border-border p-6 text-sm text-muted-foreground">Choose a taxpayer and tax year to see filing authorizations.</p>)}
 
           {/* Messages */}
           {activeTab === "messages" && (
@@ -867,4 +886,8 @@ const ClientDashboard = () => {
   );
 };
 
-export default ClientDashboard;
+const ClientDashboardWithWorkspace = () => {
+  const { user } = useAuth();
+  return <TaxWorkspaceProvider key={user?.id ?? "signed-out"}><ClientDashboard /></TaxWorkspaceProvider>;
+};
+export default ClientDashboardWithWorkspace;

@@ -14,6 +14,7 @@ import { taxcenda } from "@/integrations/supabase/taxcenda";
 import { safeStorageFilename, sha256File, validateIntakeFile } from "@/lib/documentIntake";
 import { isValidReceiptDate, normalizeReceiptFields } from "@/lib/receiptExtraction";
 import { getErrorMessage } from "@/lib/errors";
+import { canEditEngagementEntries } from "@/lib/financialEntry";
 import { takeNativeDocumentPhoto } from "@/lib/native";
 import { useToast } from "@/hooks/use-toast";
 
@@ -100,6 +101,7 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
     try {
       validateIntakeFile(selected);
       if (!selected.type.startsWith("image/")) throw new Error("Receipt extraction currently accepts image files. Upload PDFs in Documents.");
+      if (!workspace.engagement || workspace.loading || workspace.loadError || !canEditEngagementEntries(workspace.engagement.workflow_status)) throw new Error("Choose an editable taxpayer and tax year before capturing evidence.");
       if (!user) throw new Error("Sign in before uploading financial records.");
 
       const hash = await sha256File(selected);
@@ -107,6 +109,7 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
         .from("documents")
         .select("*")
         .eq("user_id", user.id)
+        .eq("engagement_id", workspace.engagement.id)
         .eq("content_sha256", hash)
         .limit(1);
       if (duplicateError) throw new Error("Unable to verify existing evidence. Please retry.");
@@ -180,6 +183,10 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
       toast({ title: "Create your tax workspace first", description: "Open Tax Workspace and start the current filing year before saving records.", variant: "destructive" });
       return;
     }
+    if (!canEditEngagementEntries(workspace.engagement.workflow_status)) {
+      toast({ title: "Selected tax year is locked", variant: "destructive" });
+      return;
+    }
     if (duplicateTitle && !keepBoth) {
       toast({ title: "Confirm the duplicate decision", description: "Choose whether this is a separate transaction before saving.", variant: "destructive" });
       return;
@@ -202,6 +209,8 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
     let savedDocumentId: string | null = null;
 
     try {
+      const { data: current, error: scopeError } = await taxcenda.from("tax_engagements").select("id, workflow_status").eq("id", workspace.engagement.id).eq("user_id", user.id).eq("entity_id", workspace.entity.id).maybeSingle();
+      if (scopeError || !current || !canEditEngagementEntries(current.workflow_status)) throw new Error("The selected tax year is no longer editable.");
       const { error: uploadError } = await supabase.storage.from("documents").upload(storagePath, file, {
         contentType: file.type,
         upsert: false,
@@ -278,7 +287,7 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
   return (
     <Dialog open={open} onOpenChange={(value) => { setOpen(value); if (!value) reset(); }}>
       <DialogTrigger asChild>
-        <Button variant="outline" className="gap-2"><Camera className="h-4 w-4" /> Scan receipt</Button>
+        <Button variant="outline" disabled={!workspace.engagement || workspace.loading || !!workspace.loadError || !canEditEngagementEntries(workspace.engagement.workflow_status)} className="gap-2"><Camera className="h-4 w-4" /> Scan receipt</Button>
       </DialogTrigger>
       <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader><DialogTitle>Capture and confirm financial evidence</DialogTitle></DialogHeader>

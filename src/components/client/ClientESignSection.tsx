@@ -11,12 +11,14 @@ import { useToast } from "@/hooks/use-toast";
 
 interface ClientESignSectionProps {
   userId?: string;
+  engagementId: string;
+  taxYear: number;
 }
 
 type Signature = Tables<"signatures">;
 type Filing = Tables<"filings">;
 
-const ClientESignSection = ({ userId }: ClientESignSectionProps) => {
+const ClientESignSection = ({ userId, engagementId, taxYear }: ClientESignSectionProps) => {
   const [signatures, setSignatures] = useState<Signature[]>([]);
   const [filings, setFilings] = useState<Filing[]>([]);
   const [loading, setLoading] = useState(true);
@@ -36,7 +38,7 @@ const ClientESignSection = ({ userId }: ClientESignSectionProps) => {
     setLoadError(null);
     const [signatureResult, filingResult] = await Promise.all([
       supabase.from("signatures").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
-      supabase.from("filings").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
+      supabase.from("filings").select("*").eq("user_id", userId).eq("engagement_id", engagementId).eq("tax_year", taxYear).order("created_at", { ascending: false }),
     ]);
     const error = signatureResult.error || filingResult.error;
     if (error) {
@@ -45,11 +47,12 @@ const ClientESignSection = ({ userId }: ClientESignSectionProps) => {
       setFilings([]);
       toast({ title: "Unable to load filing authorizations", description: error.message, variant: "destructive" });
     } else {
-      setSignatures(signatureResult.data ?? []);
+      const allowed = new Set((filingResult.data ?? []).map(f => f.id));
+      setSignatures((signatureResult.data ?? []).filter(signature => allowed.has(signature.filing_id)));
       setFilings(filingResult.data ?? []);
     }
     setLoading(false);
-  }, [toast, userId]);
+  }, [toast, userId, engagementId, taxYear]);
 
   useEffect(() => {
     fetchSignatures();

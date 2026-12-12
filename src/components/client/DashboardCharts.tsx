@@ -46,7 +46,7 @@ const DashboardCharts = ({ incomeExpenses, filings }: DashboardChartsProps) => {
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
       {categoryData.length > 0 && (
         <div className="rounded-2xl border border-border bg-card shadow-elegant p-5">
-          <h3 className="font-display text-base font-semibold text-foreground mb-4">Income vs Expenses by Category</h3>
+          <h3 className="font-display text-base font-semibold text-foreground mb-4">Recorded inflows vs outflows by Category</h3>
           <ResponsiveContainer width="100%" height={260}>
             <BarChart data={categoryData} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />

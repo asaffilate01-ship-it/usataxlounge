@@ -98,6 +98,9 @@ const TaxWorkspace = ({ onNavigate }: { onNavigate: (target: "documents" | "sign
     );
   }
 
+  if (!workspace.engagement && (workspace.entities.length > 0 || workspace.engagements.length > 0)) {
+    return <div className="rounded-xl border border-border bg-card p-6"><h2 className="font-semibold">Choose a taxpayer and tax year</h2><p className="mt-2 text-sm text-muted-foreground">Use the selector above to open an existing engagement or create a new year. Records will not be assigned automatically across taxpayers or years.</p></div>;
+  }
   if (!workspace.engagement) {
     return (
       <div className="mx-auto max-w-3xl py-8 animate-fade-in">
