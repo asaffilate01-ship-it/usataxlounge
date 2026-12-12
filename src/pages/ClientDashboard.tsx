@@ -462,7 +462,7 @@ const ClientDashboard = () => {
                 ) : filingsLoadError ? (
                   <p role="alert" className="text-sm text-destructive py-4">Filing records could not be loaded. Please retry from the dashboard.</p>
                 ) : selectedFilings.length === 0 ? (
-                  <p className="text-sm text-muted-foreground py-4">No filings yet. Your tax filings will appear here.</p>
+                  <p className="text-sm text-muted-foreground py-4">No filings for the selected tax year. Select a workspace or open the account archive.</p>
                 ) : (
                   <div className="space-y-3">
                     {selectedFilings.slice(0, 5).map((f) => (
@@ -487,7 +487,7 @@ const ClientDashboard = () => {
               </div>
 
               {/* Charts */}
-              {!totalsUnavailable && !filingsLoadError && <DashboardCharts incomeExpenses={selectedYearEntries} filings={selectedFilings} />}
+              {!totalsUnavailable && !filingsLoading && !filingsLoadError && <DashboardCharts incomeExpenses={selectedYearEntries} filings={selectedFilings} />}
             </div>
           )}
 
@@ -690,7 +690,7 @@ const ClientDashboard = () => {
           )}
 
           {/* Documents */}
-          {activeTab === "documents" && <DocumentsSection key={scope?.id ?? "unselected"} clientScope={clientScope} clientUserId={user?.id} />}
+          {activeTab === "documents" && <DocumentsSection key={scope?.id ?? "unselected"} clientScope={clientScope} clientUserId={user?.id} onDocumentChange={taxWorkspace.refetch} />}
 
           {/* Filings */}
           {activeTab === "filings" && (
@@ -714,7 +714,7 @@ const ClientDashboard = () => {
                 <div className="text-center py-20 text-muted-foreground">
                   <FileText className="h-12 w-12 mx-auto mb-4 opacity-30" />
                   <p className="font-display text-lg">No filings yet</p>
-                  <p className="text-sm mt-1">Your tax filings will appear here once submitted.</p>
+                  <p className="text-sm mt-1">Select a taxpayer and tax year, or use the account archive to view historical records.</p>
                 </div>
               ) : (
                 <div className="space-y-4">
