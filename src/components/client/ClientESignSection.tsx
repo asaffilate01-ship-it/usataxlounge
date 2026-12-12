@@ -80,7 +80,7 @@ const ClientESignSection = ({ userId }: ClientESignSectionProps) => {
     } else {
       toast({
         title: "Authorization recorded",
-        description: "Your accountant must complete final release checks before anything is transmitted.",
+        description: data?.filingStatusUpdated === false ? "Your signature evidence was recorded, but the filing status still requires staff reconciliation. Contact your accountant; do not sign again." : "Your accountant must complete final release checks before anything is transmitted.",
       });
       setSigningId(null);
       setTypedName("");
