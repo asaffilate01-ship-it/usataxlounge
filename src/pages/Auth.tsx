@@ -1,12 +1,13 @@
 import { useState, useEffect } from "react";
-import { useSearchParams, useNavigate, Link } from "react-router-dom";
+import { useSearchParams, useNavigate, useLocation, Link } from "react-router-dom";
 import { Eye, EyeOff, ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/contexts/AuthContext";
+import { isStaffRole, useAuth } from "@/contexts/AuthContext";
+import { workspaceReturnTo } from "@/lib/workspaceNavigation";
 import Logo from "@/components/Logo";
 import { useLanguage } from "@/contexts/LanguageContext";
 
@@ -20,14 +21,15 @@ const Auth = () => {
   const [isLoading, setIsLoading] = useState(false);
   const { toast } = useToast();
   const navigate = useNavigate();
-  const { user, userRole } = useAuth();
+  const { user, userRole, mfaStatus, refreshMFAStatus, signOut } = useAuth();
+  const location = useLocation();
   const { t } = useLanguage();
 
   useEffect(() => {
     if (user && userRole) {
-      navigate(userRole === "admin" ? "/admin" : "/client", { replace: true });
+      navigate(workspaceReturnTo(location.state?.returnTo, isStaffRole(userRole)), { replace: true });
     }
-  }, [user, userRole, navigate]);
+  }, [user, userRole, navigate, location.state]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,6 +101,12 @@ const Auth = () => {
             {isSignUp ? t("auth.signUpSubtitle") : t("auth.signInSubtitle")}
           </p>
 
+          {user && mfaStatus === "error" && (
+            <div role="alert" className="mb-5 rounded-lg border border-destructive/30 p-4 text-sm">
+              <p>We could not verify your account access. No tax workspace has been opened.</p>
+              <div className="mt-3 flex gap-2"><Button type="button" variant="outline" onClick={() => void refreshMFAStatus()}>Retry</Button><Button type="button" variant="ghost" onClick={() => void signOut().catch(() => toast({ title: "Unable to sign out", variant: "destructive" }))}>Sign out</Button></div>
+            </div>
+          )}
           <form onSubmit={handleSubmit} className="space-y-4">
             {isSignUp && (
               <div>
