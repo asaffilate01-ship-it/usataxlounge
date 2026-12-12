@@ -10,6 +10,7 @@ export interface IncomeExpenseItem {
   category: string;
   description: string | null;
   amount: number;
+  currency: string;
   tax_year: number | null;
   engagement_id: string | null;
   entity_id: string | null;
