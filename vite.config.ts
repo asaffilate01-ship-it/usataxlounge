@@ -26,13 +26,8 @@ export default defineConfig(({ mode }) => ({
         clientsClaim: true,
         cleanupOutdatedCaches: true,
         navigateFallback: null,
-        runtimeCaching: [
-          {
-            urlPattern: ({ request }) => request.mode === "navigate",
-            handler: "NetworkFirst",
-            options: { cacheName: "pages", networkTimeoutSeconds: 4 },
-          },
-        ],
+        // Do not runtime-cache navigation responses or authenticated API data.
+        runtimeCaching: [],
       },
       manifest: {
         name: "TaxCenda — Client Portal",
@@ -41,7 +36,7 @@ export default defineConfig(({ mode }) => ({
         theme_color: "#0a1628",
         background_color: "#0a1628",
         display: "standalone",
-        orientation: "portrait",
+        orientation: "any",
         scope: "/",
         start_url: "/auth",
         icons: [
