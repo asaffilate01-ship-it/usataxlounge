@@ -56,12 +56,12 @@ const ProtectedRoute = ({ children, requiredRole }: ProtectedRouteProps) => {
     return <MFAChallenge onVerified={() => refreshMFAStatus()} onSignOut={() => signOut()} />;
   }
 
-  // Admin can access client routes too
+  // Keep staff operations separate from the client-owned taxpayer workspace.
   if (requiredRole === "admin" && !isStaffRole(userRole)) {
     return <Navigate to="/client" replace />;
   }
 
-  if (requiredRole === "client" && userRole !== "client" && !isStaffRole(userRole)) {
+  if (requiredRole === "client" && userRole !== "client") {
     return <Navigate to="/admin" replace />;
   }
 
