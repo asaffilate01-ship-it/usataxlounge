@@ -13,6 +13,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { safeStorageFilename, sha256File, validateIntakeFile } from "@/lib/documentIntake";
 import { getErrorMessage } from "@/lib/errors";
 import { getSignedUrl } from "@/lib/storage";
+import { canEditEngagementEntries } from "@/lib/financialEntry";
 
 const statusColor = (status: string | null) => {
   if (["approved", "client_confirmed"].includes(status ?? "")) return "bg-success/10 text-success";
@@ -35,7 +36,13 @@ const documentType = (file: File) => {
   return "document";
 };
 
-const DocumentsSection = ({ isAdmin = false }: { isAdmin?: boolean }) => {
+type DocumentScope = { userId: string; entityId: string; engagementId: string; taxYear: number; editable: boolean };
+const DocumentsSection = ({ isAdmin = false, clientScope, clientUserId }: { isAdmin?: boolean; clientScope?: DocumentScope; clientUserId?: string }) => {
+  const [archive, setArchive] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const scopeId = clientScope?.engagementId;
+  const entityId = clientScope?.entityId;
   const [documents, setDocuments] = useState<IntakeDocument[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [filterType, setFilterType] = useState("all");
@@ -46,10 +53,20 @@ const DocumentsSection = ({ isAdmin = false }: { isAdmin?: boolean }) => {
   const { logAction } = useAuditLog();
 
   const fetchDocuments = useCallback(async () => {
-    const { data, error } = await taxcenda.from("documents").select("*").order("created_at", { ascending: false });
-    if (error) toast({ title: "Unable to load documents", description: error.message, variant: "destructive" });
+    setLoading(true);
+    setLoadError(null);
+    setDocuments([]);
+    let query = taxcenda.from("documents").select("*").order("created_at", { ascending: false });
+    if (!isAdmin) {
+      if (!clientUserId || (!archive && (!scopeId || !entityId))) { setLoading(false); return; }
+      query = query.eq("user_id", clientUserId);
+      if (!archive) query = query.eq("engagement_id", scopeId!).eq("entity_id", entityId!);
+    }
+    const { data, error } = await query;
+    if (error) { setLoadError(error.message); toast({ title: "Unable to load documents", description: error.message, variant: "destructive" }); }
     else setDocuments(data ?? []);
-  }, [toast]);
+    setLoading(false);
+  }, [toast, isAdmin, clientUserId, scopeId, entityId, archive]);
 
   useEffect(() => {
     fetchDocuments();
@@ -58,7 +75,7 @@ const DocumentsSection = ({ isAdmin = false }: { isAdmin?: boolean }) => {
   const handleFileUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (!file) return;
+    if (!file || archive || !clientScope?.editable || isAdmin) return;
     setUploading(true);
     let storagePath: string | null = null;
 
@@ -66,21 +83,24 @@ const DocumentsSection = ({ isAdmin = false }: { isAdmin?: boolean }) => {
       validateIntakeFile(file);
       const { data: authData } = await supabase.auth.getUser();
       const user = authData.user;
-      if (!user) throw new Error("Sign in before uploading documents.");
+      if (!user || user.id !== clientScope.userId) throw new Error("Sign in to the selected taxpayer workspace before uploading documents.");
 
       const contentHash = await sha256File(file);
-      const { data: existing } = await taxcenda.from("documents").select("*").eq("user_id", user.id).eq("content_sha256", contentHash).limit(1);
+      const { data: existing, error: duplicateError } = await taxcenda.from("documents").select("*").eq("user_id", user.id).eq("engagement_id", clientScope.engagementId).eq("content_sha256", contentHash).limit(1);
+      if (duplicateError) throw duplicateError;
       if (existing?.[0]) throw new Error(`This exact file is already stored as “${existing[0].title}”.`);
 
       const { data: engagements, error: engagementError } = await taxcenda
         .from("tax_engagements")
         .select("*")
         .eq("user_id", user.id)
-        .order("tax_year", { ascending: false })
+        .eq("id", clientScope.engagementId)
+        .eq("entity_id", clientScope.entityId)
+        .eq("tax_year", clientScope.taxYear)
         .limit(1);
       if (engagementError) throw engagementError;
       const engagement = engagements?.[0];
-      if (!engagement) throw new Error("Create your tax-year workspace before uploading source records.");
+      if (!engagement || !canEditEngagementEntries(engagement.workflow_status)) throw new Error("The selected tax year cannot accept source records.");
 
       const { data: entities, error: entityError } = await taxcenda.from("tax_entities").select("*").eq("id", engagement.entity_id).limit(1);
       if (entityError) throw entityError;
@@ -112,6 +132,7 @@ const DocumentsSection = ({ isAdmin = false }: { isAdmin?: boolean }) => {
       if (documentError) throw documentError;
 
       toast({ title: "Document uploaded", description: "The original file and provenance are preserved for review." });
+      storagePath = null;
       await fetchDocuments();
     } catch (error) {
       if (storagePath) await supabase.storage.from("documents").remove([storagePath]);
@@ -137,8 +158,8 @@ const DocumentsSection = ({ isAdmin = false }: { isAdmin?: boolean }) => {
   };
 
   const handleApproval = async (documentId: string, status: "approved" | "rejected") => {
-    const { error } = await taxcenda.from("documents").update({ status, reviewed_at: new Date().toISOString() }).eq("id", documentId);
-    if (error) toast({ title: "Document status was not changed", description: error.message, variant: "destructive" });
+    const { data: updated, error } = await taxcenda.from("documents").update({ status, reviewed_at: new Date().toISOString() }).eq("id", documentId).select("id").maybeSingle();
+    if (error || !updated) toast({ title: "Document status was not changed", description: error?.message || "No authorized record was updated.", variant: "destructive" });
     else {
       toast({ title: `Document ${status}` });
       logAction(`document_${status}`, "documents", documentId);
@@ -156,9 +177,10 @@ const DocumentsSection = ({ isAdmin = false }: { isAdmin?: boolean }) => {
     <div className="space-y-6 animate-fade-in">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div><h2 className="font-display text-xl font-bold text-foreground">Document vault</h2><p className="mt-1 text-sm text-muted-foreground">Original files are stored privately with a content fingerprint and tax-year provenance.</p></div>
-        {!isAdmin && <label className="cursor-pointer"><input type="file" className="hidden" accept="image/jpeg,image/png,image/webp,application/pdf,text/csv,text/plain,.docx,.xlsx,.ofx,.qfx,.qbo" onChange={handleFileUpload} /><Button asChild disabled={uploading} className="bg-accent text-accent-foreground hover:bg-brand-green-dark"><span>{uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />} Upload source file</span></Button></label>}
+        {!isAdmin && !archive && clientScope?.editable && <label className="cursor-pointer"><input type="file" className="hidden" accept="image/jpeg,image/png,image/webp,application/pdf,text/csv,text/plain,.docx,.xlsx,.ofx,.qfx,.qbo" onChange={handleFileUpload} /><Button asChild disabled={uploading} className="bg-accent text-accent-foreground hover:bg-brand-green-dark"><span>{uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />} Upload source file</span></Button></label>}
       </div>
 
+      {!isAdmin && <div className="flex flex-wrap items-center gap-3"><Button variant="outline" disabled={uploading || loading} onClick={() => { setPreviewDoc(null); setDocuments([]); setArchive(v => !v); }}>{archive ? "Selected tax year" : "All my documents (archive)"}</Button><p className="text-xs text-muted-foreground">{archive ? "Read-only account archive; records may belong to different tax years." : clientScope ? `Tax year ${clientScope.taxYear}` : "Choose a taxpayer and tax year before uploading."}</p></div>}
       {!isAdmin && <p className="rounded-xl border border-border bg-muted/20 p-3 text-xs text-muted-foreground">For automatic receipt extraction, use <strong>Income &amp; Expenses → Scan receipt</strong>. Images uploaded here remain source evidence and are not posted automatically.</p>}
 
       <div className="flex flex-wrap items-center gap-4">
@@ -166,7 +188,7 @@ const DocumentsSection = ({ isAdmin = false }: { isAdmin?: boolean }) => {
         <Select value={filterType} onValueChange={setFilterType}><SelectTrigger className="w-44"><Filter className="mr-2 h-4 w-4" /><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All types</SelectItem><SelectItem value="document">Documents</SelectItem><SelectItem value="source_image">Source images</SelectItem><SelectItem value="receipt">Receipts</SelectItem><SelectItem value="bank_statement">Bank statements</SelectItem><SelectItem value="tax_return">Tax returns</SelectItem></SelectContent></Select>
       </div>
 
-      {filtered.length === 0 ? (
+      {loading ? <p className="p-6 text-sm text-muted-foreground">Loading verified document records…</p> : loadError ? <div role="alert" className="rounded-xl border border-destructive/30 p-4"><p>{loadError}</p><Button variant="outline" className="mt-3" onClick={fetchDocuments}>Retry</Button></div> : filtered.length === 0 ? (
         <div className="py-16 text-center text-muted-foreground"><FileText className="mx-auto mb-4 h-12 w-12 opacity-30" /><p className="font-display text-lg">No documents yet</p><p className="mt-1 text-sm">Upload statements, invoices, receipts, payroll files or prior-year records.</p></div>
       ) : (
         <div className="overflow-x-auto rounded-2xl border border-border bg-card shadow-elegant"><table className="w-full min-w-[680px]"><thead><tr className="border-b border-border bg-muted/50"><th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground">Document</th><th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground">Type</th><th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground">Status</th><th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground">Date</th><th className="px-5 py-3 text-right text-xs font-semibold text-muted-foreground">Actions</th></tr></thead><tbody>{filtered.map((document) => (
