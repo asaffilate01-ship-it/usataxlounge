@@ -33,7 +33,7 @@ npx supabase functions deploy extract-receipt
 npx supabase functions deploy sign-filing-authorization
 ```
 
-`extract-receipt` requires `LOVABLE_API_KEY`. Both functions validate the caller's access token themselves because native and web clients share the same endpoint configuration.
+Receipt capture defaults to manual evidence entry. Optional AI extraction requires an explicitly approved server-only provider configuration: `TAXCENDA_RECEIPT_PROVIDER_APPROVED=true`, `TAXCENDA_RECEIPT_PROVIDER=openai` or `lovable`, `TAXCENDA_RECEIPT_MODEL`, and the corresponding `TAXCENDA_RECEIPT_API_KEY` (OpenAI) or `LOVABLE_API_KEY` (legacy). No provider fallback. The operator flag and optional AI request are not substitutes for applicable taxpayer disclosure/consent requirements. Verify provider contracts, data handling, retention and any required consent before enabling. The changes are not deployed or tested against a live provider.  Both functions validate the caller's access token themselves because native and web clients share the same endpoint configuration.
 
 Before production rollout:
 

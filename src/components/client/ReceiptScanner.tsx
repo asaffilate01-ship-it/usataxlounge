@@ -62,6 +62,8 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
   const [duplicateTitle, setDuplicateTitle] = useState<string | null>(null);
   const [keepBoth, setKeepBoth] = useState(false);
   const [fieldsConfirmed, setFieldsConfirmed] = useState(false);
+  const [useAi, setUseAi] = useState(false);
+  const [extractionMode, setExtractionMode] = useState<"manual" | "ai">("manual");
   const fileRef = useRef<HTMLInputElement>(null);
   const { user } = useAuth();
   const workspace = useTaxWorkspace();
@@ -82,6 +84,8 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
     setFieldsConfirmed(false);
     setExtracting(false);
     setSaving(false);
+    setUseAi(false);
+    setExtractionMode("manual");
   };
 
   const processFile = async (selected: File) => {
@@ -90,6 +94,8 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
     setDuplicateTitle(null);
     setKeepBoth(false);
     setFieldsConfirmed(false);
+    setExtractionMode("manual");
+    let evidencePrepared = false;
 
     try {
       validateIntakeFile(selected);
@@ -97,18 +103,24 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
       if (!user) throw new Error("Sign in before uploading financial records.");
 
       const hash = await sha256File(selected);
-      const { data: existing } = await taxcenda
+      const { data: existing, error: duplicateError } = await taxcenda
         .from("documents")
         .select("*")
         .eq("user_id", user.id)
         .eq("content_sha256", hash)
         .limit(1);
+      if (duplicateError) throw new Error("Unable to verify existing evidence. Please retry.");
 
       if (preview) URL.revokeObjectURL(preview);
       setFile(selected);
       setFileHash(hash);
       setPreview(URL.createObjectURL(selected));
       setDuplicateTitle(existing?.[0]?.title ?? null);
+      evidencePrepared = true;
+      if (!useAi) {
+        setResult({ ...emptyResult(), needsConfirmation: ["Enter the source-document details manually."] });
+        return;
+      }
 
       const reader = new FileReader();
       const base64 = await new Promise<string>((resolve, reject) => {
@@ -118,13 +130,14 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
       });
 
       const { data, error } = await supabase.functions.invoke("extract-receipt", {
-        body: { imageBase64: base64, mimeType: selected.type, fileName: selected.name },
+        body: { imageBase64: base64, mimeType: selected.type, aiRequested: true },
       });
       if (error) throw error;
       if (data?.error) throw new Error(String(data.error));
 
       const fallback = emptyResult();
       const safeFields = normalizeReceiptFields(data);
+      setExtractionMode("ai");
       setResult({
         type: data?.type === "income" ? "income" : "expense",
         documentType: String(data?.documentType || fallback.documentType),
@@ -140,7 +153,13 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
         needsConfirmation: safeFields.needsConfirmation,
       });
     } catch (error) {
-      toast({ title: "Scan failed", description: getErrorMessage(error), variant: "destructive" });
+      if (evidencePrepared) {
+        setExtractionMode("manual");
+        setResult({ ...emptyResult(), needsConfirmation: ["AI extraction was unavailable. Enter the details directly from the original document."] });
+        toast({ title: "Manual entry available", description: "The original image is ready. No extracted values will be assumed." });
+      } else {
+        toast({ title: "Unable to prepare evidence", description: getErrorMessage(error), variant: "destructive" });
+      }
     } finally {
       setExtracting(false);
     }
@@ -207,12 +226,13 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
           document_date: result.date,
           amount: result.amount,
           vendor_name: result.vendorName.trim(),
-          extraction_status: "completed",
-          extraction_confidence: result.confidence,
+          extraction_status: extractionMode === "ai" ? "completed" : "not_started",
+          extraction_confidence: extractionMode === "ai" ? result.confidence : null,
           duplicate_status: duplicateTitle ? "candidate" : "unchecked",
           metadata: {
             extracted: {
               ...result,
+              extractionMode,
               clientConfirmedAt: new Date().toISOString(),
               duplicateOverride: duplicateTitle ? keepBoth : false,
             },
@@ -234,7 +254,7 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
         businessUsePercentage: result.businessUsePercentage,
         sourceDocumentId: document.id,
         documentUrl: storagePath,
-        createdSource: "document_ai",
+        createdSource: extractionMode === "ai" ? "document_ai" : "manual",
         engagementId: workspace.engagement.id,
       }));
       if (!entrySaved) throw new Error("The financial entry could not be linked to the uploaded evidence.");
@@ -263,7 +283,7 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
       <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader><DialogTitle>Capture and confirm financial evidence</DialogTitle></DialogHeader>
         <div className="space-y-5 pt-2">
-          <p className="text-sm text-muted-foreground">TaxCenda extracts a suggestion. Check every field before it is added to your records.</p>
+          <p className="text-sm text-muted-foreground">Capture the original evidence and check every field. Manual entry is the default; optional AI assistance only provides suggestions.</p>
 
           <input
             ref={fileRef}
@@ -278,6 +298,9 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
             }}
           />
 
+          {!file && !extracting && (
+            <label className="flex items-start gap-3 rounded-lg border border-border p-3 text-sm"><Checkbox checked={useAi} onCheckedChange={value => setUseAi(value === true)} aria-label="Request optional AI extraction" /><span><span className="font-medium">Use optional AI extraction</span><span className="block text-xs text-muted-foreground mt-1">If enabled by the practice, a copy of the image is sent to its configured extraction provider. Manual entry does not use an external AI service. Follow the practice’s applicable privacy notice and consent process.</span></span></label>
+          )}
           {!file && !extracting && (
             <div className="grid gap-3 sm:grid-cols-2">
               <Button
@@ -316,7 +339,7 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
 
           {result && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground"><span>Extraction confidence</span><span>{Math.round(result.confidence * 100)}% — client confirmation required</span></div>
+              <div className="flex items-center justify-between rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground"><span>{extractionMode === "ai" ? "Extraction confidence" : "Manual source entry"}</span><span>{extractionMode === "ai" ? Math.round(result.confidence * 100) + "%" : "No AI result"} — client confirmation required</span></div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div><Label>Record type</Label><Select value={result.type} onValueChange={(value: "income" | "expense") => updateResult({ type: value })}><SelectTrigger className="mt-1.5"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="income">Income</SelectItem><SelectItem value="expense">Expense</SelectItem></SelectContent></Select></div>
                 <div><Label>Accounting treatment</Label><Select value={result.entryKind} onValueChange={(value) => updateResult({ entryKind: value })}><SelectTrigger className="mt-1.5"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="gross_income">Gross income</SelectItem><SelectItem value="sales">Sales revenue</SelectItem><SelectItem value="salary_wages">Salary / wages</SelectItem><SelectItem value="interest_income">Interest income</SelectItem><SelectItem value="rental_income">Rental income</SelectItem><SelectItem value="sundry_income">Sundry income</SelectItem><SelectItem value="operating_expense">Operating expense</SelectItem><SelectItem value="cost_of_goods">Cost of goods</SelectItem><SelectItem value="capital_asset">Capital asset</SelectItem><SelectItem value="owner_contribution">Owner contribution</SelectItem><SelectItem value="owner_draw">Owner draw</SelectItem><SelectItem value="loan_proceeds">Loan proceeds</SelectItem><SelectItem value="loan_repayment">Loan repayment</SelectItem><SelectItem value="other">Other / ask reviewer</SelectItem></SelectContent></Select></div>
@@ -334,7 +357,7 @@ const ReceiptScanner = ({ onExtracted }: ReceiptScannerProps) => {
               {result.needsConfirmation.length > 0 && <div className="rounded-xl border border-warning/20 bg-warning/5 p-3"><p className="text-xs font-semibold text-foreground">Please check</p><ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-muted-foreground">{result.needsConfirmation.map((item) => <li key={item}>{item}</li>)}</ul></div>}
               <label className="flex items-start gap-3 rounded-lg border border-border bg-muted/20 p-3 text-sm text-foreground">
                 <Checkbox checked={fieldsConfirmed} onCheckedChange={(value) => setFieldsConfirmed(value === true)} aria-label="I checked the financial details against the original source document" />
-                <span>I checked the vendor, amount, date, accounting category and business-use percentage against the original document. I understand that AI suggestions can be wrong.</span>
+                <span>I checked the vendor, amount, date, accounting category and business-use percentage against the original document. I understand that any AI suggestions can be wrong.</span>
               </label>
               <Button onClick={saveConfirmed} disabled={saving || !fieldsConfirmed || (Boolean(duplicateTitle) && !keepBoth) || result.businessUsePercentage === null || !isValidReceiptDate(result.date)} className="w-full bg-accent text-accent-foreground hover:bg-brand-green-dark">
                 {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />} Confirm and save evidence
